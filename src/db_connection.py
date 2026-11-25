@@ -74,7 +74,7 @@ def create_qdrant_connection():
 
 NIM_API_KEY = os.environ["NIM_API_KEY"]
 NIM_BASE_URL = os.environ["NIM_BASE_URL"]
-EMB_MODEL = "nvidia/nemotron-3-embed-1b"
+EMB_MODEL = "nvidia/nemotron-3.5-embed-1b"
 
 emb_client = openai.OpenAI(
     base_url=NIM_BASE_URL,
