@@ -36,7 +36,7 @@ logger.setLevel(logging.INFO)
 if not logger.handlers:
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(logging.Formatter(
-        "%(asctime)s %(levelname)s %(message)s", datefmt="%d %B %I:%M %p"))
+        "%(asctime)s %(filename)s %(levelname)s %(message)s", datefmt="%d %B %I:%M %p"))
     logger.addHandler(handler)
 logger.propagate = False
 

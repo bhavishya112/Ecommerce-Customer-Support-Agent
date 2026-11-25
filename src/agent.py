@@ -50,7 +50,7 @@ logger.setLevel(logging.INFO)
 
 handler = logging.StreamHandler(sys.stdout)
 handler.setFormatter(logging.Formatter(
-    "%(asctime)s %(levelname)s %(message)s",
+    "%(asctime)s %(filename)s %(levelname)s %(message)s",
     datefmt="%d %B %H:%M %p"
 
 ))
@@ -66,7 +66,7 @@ logger2.setLevel(logging.DEBUG)
 
 nodes_handler = logging.StreamHandler(sys.stdout)
 nodes_handler.setFormatter(logging.Formatter(
-    "%(asctime)s %(levelname)s %(message)s",
+    "%(asctime)s %(filename)s %(levelname)s %(message)s",
     datefmt="%d %B %I:%M %p"
 ))
 
