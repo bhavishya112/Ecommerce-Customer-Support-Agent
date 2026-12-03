@@ -159,11 +159,17 @@ def fill_qdrant_from_mariadb(mariadb_conn=None, qdrant_conn=None, model=None):
         for field_name, values in values_by_field.items():
             points = build_points(field_name, values, model=model)
             if points:
-                qdrant_conn.upsert(
-                    collection_name=FIELD_COLLECTIONS[field_name],
-                    points=points,
+                BATCH_SIZE = 100
 
-                )
+                for i in range(0, len(points), BATCH_SIZE):
+                    batch = points[i:i+BATCH_SIZE]
+
+                    print(f"Uploading {i} - {i + len(batch)}")
+
+                    qdrant_conn.upsert(
+                        collection_name=FIELD_COLLECTIONS[field_name],
+                        points=batch
+                    )
             counts[field_name] = len(points)
 
         return {"indexed": counts}

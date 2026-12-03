@@ -136,6 +136,7 @@ def flatten(node: dict, path: str, page: str, description: str = "", view="deskt
         {
             "id": str(uuid.uuid4()),
             "page": page,
+            "url": node.get("url"),
             "description": description,
             "label": label,
             "text": (own_text or "")[:100],
@@ -214,14 +215,16 @@ def build_index(rows: list[dict], db_path: str = "./data/vectordb/ui_vector_db")
         # searchable text = path + own text, this is what gets embedded
         documents = []
         for row in batch_rows:
+            page_url = row.get("url") or ""
             if row.get("tag") == "body":
                 documents.append(
-                    f"{row['page']} : {row['description']}\nlabel : {row['label']}, "
+                    f"{row['page']} : {row['description']}\nURL : {page_url}\n"
+                    f"label : {row['label']}, "
                     f"text : {row['full_text'][:20]}, color : {row['color']}".strip()
                 )
             else:
                 documents.append(
-                    f"{row['page']} :\nlabel : {row['label']},"
+                    f"{row['page']} :\nURL : {page_url}\nlabel : {row['label']},"
                     f"text : {row['full_text'][:20]},color : {row['color']}".strip()
                 )
 
