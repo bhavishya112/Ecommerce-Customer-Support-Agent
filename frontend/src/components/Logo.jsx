@@ -1,4 +1,4 @@
-import troveSymbol from './trove_symbol.svg';
+const troveSymbol = '/trove_symbol.svg';
 
 export function TroveSymbol({ size = 20, className = '' }) {
   return (
