@@ -31,3 +31,5 @@ python/fill_db.py
 *.ipynb
 .vercel
 .env*
+tests/
+test.py

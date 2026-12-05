@@ -69,12 +69,10 @@
 # )
 # logger.info("test : %s", pprint.pformat("\033[93m"))
 
-# from tools import query_ui
-# result = query_ui(question="leave",view="mobile")
-# # print(query_ui(question="batches sidebar",view="mobile"))
-# for data in result:
-#     for x in data:
-#         print(f"{x} : {data[x]}")
+from src.tools import query_ui
+result = query_ui.invoke(input = {"question":"cart","view":"mobile"})
+# print(query_ui(question="batches sidebar",view="mobile"))
+print(result)
 
 
 # from openai import OpenAI
@@ -200,29 +198,29 @@
 #     time.sleep(0.5)
 #     emit("thinking", {"token": "fucker"})
 
-from src.tools import ProductQuery, PriceFilter
-from src.tools import search_products, _vector_matches_for_field
-import json
-from src.fill_db import fetch_product_field_values
-from src.db_connection import create_qdrant_connection, create_connection
-mariadbclient = create_connection()
-vectordbclient = create_qdrant_connection()
+# from src.tools import ProductQuery, PriceFilter
+# from src.tools import search_products, _vector_matches_for_field
+# import json
+# from src.fill_db import fetch_product_field_values
+# from src.db_connection import create_qdrant_connection, create_connection
+# mariadbclient = create_connection()
+# vectordbclient = create_qdrant_connection()
 
-query = ProductQuery(
-    name="Nike shoes",
-    category="Footwear",
-    price=[
-        PriceFilter(operator="gt", value=50),
-        PriceFilter(operator="lt", value=100),
-    ],
-    supplier="Nike",
-    sort="ASC",
+# query = ProductQuery(
+#     name="Nike shoes",
+#     category="Footwear",
+#     price=[
+#         PriceFilter(operator="gt", value=50),
+#         PriceFilter(operator="lt", value=100),
+#     ],
+#     supplier="Nike",
+#     sort="ASC",
 
-)
+# )
 
 # print(search_products( {'category': 'gpu','price': [{'operator': 'gt', 'value': 300},{'operator': 'lt', 'value': 700}], 'supplier': ''}))
-print(search_products.invoke(
-    input={'query': query, 'cur': None, 'retry': False}))
+# print(search_products.invoke(
+#     input={'query': query, 'cur': None, 'retry': False}))
 
 # print(_vector_matches_for_field(vectordbclient,"supplier","Intel"))
 # from python.fill_db import fetch_product_field_values

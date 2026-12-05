@@ -14,17 +14,22 @@ Requires:
 
 """
 
-from openai import OpenAI
+from openai import OpenAI, UnprocessableEntityError
 from qdrant_client.models import Distance, VectorParams, PointStruct
-from src.db_connection import create_qdrant_connection
 import uuid
 import json
 import argparse
 import logging
 import sys
-import traceback
+import time
+from qdrant_client.http.exceptions import ResponseHandlingException
 from src.make_readable import color_readable
-from src.db_connection import get_embeddings
+from src.db_connection import (
+    QDRANT_TIMEOUT_SECONDS,
+    create_qdrant_connection,
+    ensure_view_payload_index,
+    get_embeddings,
+)
 logger = logging.getLogger(__name__)
 
 
@@ -43,6 +48,7 @@ openaiclient = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
 # MODEL_NAME = "all-minilm:l6-v2"  # small, fast, good enough for UI-label matching
 COLLECTION_NAME = "amazon_customer"
 QDRANT_BATCH_SIZE = 64
+QDRANT_UPSERT_ATTEMPTS = 3
 
 FULL_TEXT_TRUNCATE = 300  # cap on raw innerText stored in metadata
 
@@ -116,7 +122,7 @@ def flatten(node: dict, path: str, page: str, description: str = "", view="deskt
 
     Args:
         node (dict) : the particular DOM tree node containing subsequent childrens
-        path (str) : (deprecated) the ui class names path
+        path (str) : the node's child-index path in the DOM tree
         page (str) : the pagename like "landingpage"
         description : the global page description describing the contents in the page
         view (str) : the device in which the element was rendered.
@@ -130,11 +136,20 @@ def flatten(node: dict, path: str, page: str, description: str = "", view="deskt
 
     own_text = _own_text(node)
     label = _label_for(node, own_text)
+    node_path = path or "root"
     # current_path = f"{path} > {label}" if path else label
 
     rows.append(
         {
-            "id": str(uuid.uuid4()),
+            "id": str(
+                uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    json.dumps(
+                        [page, node.get("url"), view, node_path],
+                        ensure_ascii=False,
+                    ),
+                )
+            ),
             "page": page,
             "url": node.get("url"),
             "description": description,
@@ -158,8 +173,15 @@ def flatten(node: dict, path: str, page: str, description: str = "", view="deskt
         }
     )
 
-    for child in node.get("children") or []:
-        flatten(child, "", page, description, view, rows)
+    for child_index, child in enumerate(node.get("children") or []):
+        flatten(
+            child,
+            f"{node_path}/{child_index}",
+            page,
+            description,
+            view,
+            rows,
+        )
 
     return rows
 
@@ -189,6 +211,46 @@ def flatten_snapshot(snapshot: dict, page: str, description: str) -> list:
 # Step 2: Embed + store
 # ---------------------------------------------------------------------------
 
+def _embed_documents_tolerantly(
+    rows: list[dict], documents: list[str], batch_number: int
+) -> list[tuple[int, list[float]]]:
+    """Embed what can be embedded, isolating rejected documents by splitting batches."""
+
+    def embed_range(start: int, end: int) -> list[tuple[int, list[float]]]:
+        try:
+            embeddings = get_embeddings(documents[start:end])
+            if len(embeddings) != end - start:
+                raise ValueError(
+                    f"Expected {end - start} embeddings, got {len(embeddings)}"
+                )
+            return [
+                (start + index, embedding.tolist())
+                for index, embedding in enumerate(embeddings)
+            ]
+        except (UnprocessableEntityError, ValueError) as error:
+            if start == 0 and end == len(documents):
+                logger.warning(
+                    "Embedding batch %d failed; retrying smaller batches to isolate "
+                    "rejected documents: %s",
+                    batch_number,
+                    error,
+                )
+
+            if end - start == 1:
+                logger.error(
+                    "Skipping row %s: embedding failed for document %d in batch %d: %s",
+                    rows[start].get("id"),
+                    start + 1,
+                    batch_number,
+                    error,
+                )
+                return []
+
+            middle = start + (end - start) // 2
+            return embed_range(start, middle) + embed_range(middle, end)
+
+    return embed_range(0, len(documents))
+
 
 def build_index(rows: list[dict], db_path: str = "./data/vectordb/ui_vector_db"):
     """Stores the Flattened UI Tree into vectorDB.
@@ -206,7 +268,11 @@ def build_index(rows: list[dict], db_path: str = "./data/vectordb/ui_vector_db")
         return
 
     collection_exists = qdrant_connection.collection_exists(COLLECTION_NAME)
+    if collection_exists:
+        ensure_view_payload_index(qdrant_connection, COLLECTION_NAME)
+
     total_batches = (len(rows) + QDRANT_BATCH_SIZE - 1) // QDRANT_BATCH_SIZE
+    indexed_count = 0
 
     for batch_number, start in enumerate(
         range(0, len(rows), QDRANT_BATCH_SIZE), start=1
@@ -228,43 +294,79 @@ def build_index(rows: list[dict], db_path: str = "./data/vectordb/ui_vector_db")
                     f"text : {row['full_text'][:20]},color : {row['color']}".strip()
                 )
 
-        embeddings = get_embeddings(documents)
-        if len(embeddings) != len(batch_rows):
-            raise ValueError(
-                f"Expected {len(batch_rows)} embeddings for batch "
-                f"{batch_number}, got {len(embeddings)}"
-            )
+        embedded_documents = _embed_documents_tolerantly(
+            batch_rows, documents, batch_number
+        )
+        if not embedded_documents:
+            continue
 
-        if batch_number == 1 and not collection_exists:
+        if not collection_exists:
             qdrant_connection.create_collection(
                 collection_name=COLLECTION_NAME,
                 vectors_config=VectorParams(
-                    size=len(embeddings[0]), distance=Distance.COSINE
+                    size=len(embedded_documents[0][1]), distance=Distance.COSINE
                 ),
             )
+            collection_exists = True
+            ensure_view_payload_index(qdrant_connection, COLLECTION_NAME)
 
         points = []
-        for row, embedding, document in zip(batch_rows, embeddings, documents):
+        for row_index, embedding in embedded_documents:
+            row = batch_rows[row_index]
             payload = dict(row)
-            payload["document"] = document
-            point_id = row.get("id") or str(uuid.uuid4())
+            payload["document"] = documents[row_index]
+            point_id = row.get("id") or str(
+                uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    json.dumps(
+                        [
+                            row.get("page"),
+                            row.get("url"),
+                            row.get("view"),
+                            start + row_index,
+                        ],
+                        ensure_ascii=False,
+                    ),
+                )
+            )
             points.append(
                 PointStruct(id=point_id, vector=embedding, payload=payload)
             )
 
-        try:
-            qdrant_connection.upsert(
-                collection_name=COLLECTION_NAME, points=points
-            )
-        except Exception:
-            logger.exception(
-                "Failed to upsert Qdrant batch %d/%d (%d points)",
-                batch_number,
-                total_batches,
-                len(points),
-            )
-            raise
+        for attempt in range(1, QDRANT_UPSERT_ATTEMPTS + 1):
+            try:
+                qdrant_connection.upsert(
+                    collection_name=COLLECTION_NAME,
+                    points=points,
+                    timeout=QDRANT_TIMEOUT_SECONDS,
+                )
+                break
+            except ResponseHandlingException as error:
+                if attempt == QDRANT_UPSERT_ATTEMPTS:
+                    logger.exception(
+                        "Qdrant upsert failed for batch %d/%d (%d points) after "
+                        "%d attempts",
+                        batch_number,
+                        total_batches,
+                        len(points),
+                        QDRANT_UPSERT_ATTEMPTS,
+                    )
+                    raise
 
+                retry_delay = 2 ** (attempt - 1)
+                logger.warning(
+                    "Qdrant upsert response failed for batch %d/%d; retrying attempt "
+                    "%d/%d in %d seconds: %s",
+                    batch_number,
+                    total_batches,
+                    attempt + 1,
+                    QDRANT_UPSERT_ATTEMPTS,
+                    retry_delay,
+                    error,
+                )
+                time.sleep(retry_delay)
+
+        indexed_count += len(points)
         logger.info(
             "Upserted Qdrant batch %d/%d (%d points)",
             batch_number,
@@ -273,7 +375,9 @@ def build_index(rows: list[dict], db_path: str = "./data/vectordb/ui_vector_db")
         )
 
     print(
-        f"Indexed {len(rows)} elements into Qdrant collection '{COLLECTION_NAME}'"
+        f"Indexed {indexed_count} elements into Qdrant collection "
+        f"'{COLLECTION_NAME}'; skipped {len(rows) - indexed_count} "
+        "documents that could not be embedded"
     )
 
 

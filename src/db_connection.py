@@ -4,12 +4,15 @@ from pathlib import Path
 import pymysql
 from pymysql import Error
 from qdrant_client import QdrantClient
+from qdrant_client.models import PayloadSchemaType
 import openai
 import numpy as np
 from dotenv import load_dotenv
 import certifi
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+
+QDRANT_TIMEOUT_SECONDS = 60
 
 
 def create_connection():
@@ -63,13 +66,28 @@ def create_qdrant_connection():
                 "QDRANT_BASE_URL and QDRANT_API_KEY must both be configured"
             )
 
-        client = QdrantClient(url=qdrant_url, api_key=qdrant_api_key)
+        client = QdrantClient(
+            url=qdrant_url,
+            api_key=qdrant_api_key,
+            timeout=QDRANT_TIMEOUT_SECONDS,
+        )
         print("Qdrant cloud client configured.")
         return client
 
     except Exception as e:
         print(f"Qdrant connection error: {e}")
         return None
+
+
+def ensure_view_payload_index(qdrant_connection, collection_name: str):
+    """Create the keyword payload index required by UI view filters."""
+    return qdrant_connection.create_payload_index(
+        collection_name=collection_name,
+        field_name="view",
+        field_schema=PayloadSchemaType.KEYWORD,
+        wait=True,
+        timeout=QDRANT_TIMEOUT_SECONDS,
+    )
 
 
 NIM_API_KEY = os.environ["NIM_API_KEY"]
