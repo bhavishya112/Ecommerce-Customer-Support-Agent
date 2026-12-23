@@ -12,6 +12,7 @@ import sys
 import traceback
 from typing import Any, Literal, Optional
 from decimal import Decimal
+from contextvars import ContextVar
 
 from qdrant_client.models import Filter, FieldCondition, MatchValue
 from ddgs import DDGS
@@ -39,6 +40,12 @@ if not logger.handlers:
         "%(asctime)s %(filename)s %(levelname)s %(message)s", datefmt="%d %B %I:%M %p"))
     logger.addHandler(handler)
 logger.propagate = False
+
+
+AUTHENTICATED_CUSTOMER_ID: ContextVar[int | None] = ContextVar(
+    "authenticated_customer_id",
+    default=None,
+)
 
 
 def _success(data: dict[str, Any]) -> dict[str, Any]:
@@ -188,8 +195,14 @@ SEARCH_FIELD_MAP = {"name": "name",
 
 @tool
 @observe(name="get_order", as_type="tool")
-def get_order(order_id: str, retry: bool = False) -> dict[str, Any]:
-    """Gets Order details of a particular order_id"""
+def get_order(order_id: str = "", retry: bool = False) -> dict[str, Any]:
+    """Gets an order owned by the authenticated customer. Omit order_id for the latest order."""
+    authenticated_customer_id = AUTHENTICATED_CUSTOMER_ID.get()
+    if authenticated_customer_id is None:
+        return _failure(
+            "Authenticated customer context is required.",
+            "AuthorizationContextError",
+        )
 
     connection = None
     try:
@@ -197,11 +210,55 @@ def get_order(order_id: str, retry: bool = False) -> dict[str, Any]:
         if not connection:
             return _failure("Database connection failed.", "DatabaseConnectionError")
         cursor = connection.cursor(DictCursor)
-        cursor.execute("SELECT * FROM orders WHERE order_id = %s", (order_id,))
-        order = cursor.fetchone()
+        cursor.execute("SHOW COLUMNS FROM orders")
+        columns = {row["Field"] for row in cursor.fetchall()}
+        if "customer_id" not in columns:
+            return _failure(
+                "The orders table does not contain customer_id.",
+                "DatabaseSchemaError",
+            )
+
+        normalized_order_id = str(order_id).strip() if order_id is not None else ""
+        if normalized_order_id:
+            cursor.execute(
+                "SELECT * FROM orders "
+                "WHERE order_id = %s AND customer_id = %s",
+                (normalized_order_id, authenticated_customer_id),
+            )
+            order = cursor.fetchone()
+        else:
+            latest_column = next(
+                (column for column in ("created_at", "order_date", "date", "updated_at")
+                 if column in columns),
+                None,
+            )
+            if latest_column:
+                cursor.execute(
+                    f"SELECT * FROM orders "
+                    f"WHERE customer_id = %s ORDER BY `{latest_column}` DESC LIMIT 1",
+                    (authenticated_customer_id,),
+                )
+            elif "id" in columns:
+                cursor.execute(
+                    "SELECT * FROM orders "
+                    "WHERE customer_id = %s ORDER BY `id` DESC LIMIT 1",
+                    (authenticated_customer_id,),
+                )
+            else:
+                cursor.execute(
+                    "SELECT * FROM orders "
+                    "WHERE customer_id = %s LIMIT 1",
+                    (authenticated_customer_id,),
+                )
+            order = cursor.fetchone()
+
         if order is not None and "id" not in order:
             order = {**order, "id": order.get("order_id")}
-        return _success({"order_id": order_id, "found": order is not None, "order": order})
+        return _success({
+            "order_id": normalized_order_id or None,
+            "found": order is not None,
+            "order": order,
+        })
     except Error as error:
         logger.exception("get_order failed")
         return _failure(error)

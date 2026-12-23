@@ -22,7 +22,14 @@ from langfuse import observe, propagate_attributes, get_client
 import pprint
 import bcrypt
 import pymysql
-from src.tools import web_search, query_ui, get_order, get_product, search_products
+from src.tools import (
+    AUTHENTICATED_CUSTOMER_ID,
+    web_search,
+    query_ui,
+    get_order,
+    get_product,
+    search_products,
+)
 import time
 import uuid
 from src.db_connection import create_connection
@@ -153,7 +160,11 @@ AVAILABLE_TOOLS: dict[str, Callable] = {
 
 
 @observe(as_type="tool", name="agent-tool")
-async def run_tool(tool_name: str, **args: Any) -> dict[str, Any]:
+async def run_tool(
+    tool_name: str,
+    authenticated_customer_id: int | None = None,
+    **args: Any,
+) -> dict[str, Any]:
     """Run exactly one agent tool and retain the evidence needed for evaluation."""
     started_at = time.perf_counter()
     tool: BaseTool = AVAILABLE_TOOLS.get(tool_name)
@@ -165,6 +176,9 @@ async def run_tool(tool_name: str, **args: Any) -> dict[str, Any]:
             "error": {"type": "UnknownTool", "message": f"Unknown tool: {tool_name}"},
         }
     else:
+        context_token = None
+        if tool_name == "get_order" and authenticated_customer_id is not None:
+            context_token = AUTHENTICATED_CUSTOMER_ID.set(authenticated_customer_id)
         try:
             result = await tool.ainvoke(args)
         except Exception as error:
@@ -175,6 +189,9 @@ async def run_tool(tool_name: str, **args: Any) -> dict[str, Any]:
                 "data": None,
                 "error": _error_details(error),
             }
+        finally:
+            if context_token is not None:
+                AUTHENTICATED_CUSTOMER_ID.reset(context_token)
 
     latency_ms = round((time.perf_counter() - started_at) * 1000, 3)
     record = {
@@ -626,9 +643,17 @@ async def _stream_langchain_generation(
     return generation_record
 
 
-async def _run_tool_async(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+async def _run_tool_async(
+    tool_name: str,
+    arguments: dict[str, Any],
+    authenticated_customer_id: int,
+) -> dict[str, Any]:
     """Keep the public synchronous tool contract while avoiding event-loop blocking."""
-    return await run_tool(tool_name, **arguments)
+    return await run_tool(
+        tool_name,
+        authenticated_customer_id=authenticated_customer_id,
+        **arguments,
+    )
 
 
 def _empty_evaluation_view() -> dict[str, Any]:
@@ -769,7 +794,11 @@ async def Agent(model: str, req: ChatRequest | str | dict[str, Any], emit: Calla
                     if not isinstance(arguments, dict):
                         raise ValueError(
                             "Tool arguments must be a JSON object")
-                    return await _run_tool_async(tool_call["name"], arguments)
+                    return await _run_tool_async(
+                        tool_call["name"],
+                        arguments,
+                        request.customer_id,
+                    )
                 except Exception as error:
                     error_details = _error_details(error)
                     return {
