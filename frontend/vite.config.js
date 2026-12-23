@@ -11,10 +11,10 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    // Local dev only: forward /chat to your FastAPI server so the
-    // relative URL "/chat" works exactly like it does in production.
+    // Local dev only: forward API requests so relative URLs work as in production.
     proxy: {
       '/chat': { target: 'http://127.0.0.1:8001', changeOrigin: true },
+      '/auth': { target: 'http://127.0.0.1:8001', changeOrigin: true },
     },
   },
 });

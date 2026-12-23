@@ -166,7 +166,7 @@ print(result)
 
 # @app.post("/chat")
 # async def chat(req: ChatRequest):
-#     # add_or_update_conv(req.query, req.user_id, req.conv_id)
+#     # add_or_update_conv(req.query, req.customer_id, req.conv_id)
 #     emitter = QueueEmitter()
 
 #     def run_agent():

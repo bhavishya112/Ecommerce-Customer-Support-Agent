@@ -33,3 +33,5 @@ python/fill_db.py
 .env*
 tests/
 test.py
+bugs.jpg
+config.js

@@ -79,6 +79,7 @@ export function useChat() {
   );
 
   const stop = useCallback(() => abortRef.current?.abort(), []);
+  const clear = useCallback(() => setTurns([]), []);
 
-  return { turns, running, send, stop };
+  return { turns, running, send, stop, clear };
 }

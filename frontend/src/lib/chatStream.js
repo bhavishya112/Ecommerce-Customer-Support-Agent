@@ -1,9 +1,9 @@
-import { API_URL, USER_ID, CONV_ID } from '../config';
+import { API_URL } from '../config';
 
 /**
- * THE BACKEND CONTRACT. Ported 1:1 from the old index.html:
+ * The backend contract:
  *
- *   POST /chat   body: { query, user_id: 1, conv_id: 1 }
+ *   POST /chat   body: { query } (customer identity comes from the session cookie)
  *   Response:    a stream of SSE-style blocks separated by a blank line
  *                  event: <name>\n data: <json>
  *   Events:      thinking {token} | tool_call {data} | tool_result {result,error}
@@ -16,7 +16,7 @@ export async function streamChat({ query, signal, handlers }) {
     signal,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, user_id: USER_ID, conv_id: CONV_ID }),
+    body: JSON.stringify({ query }),
   });
 
   if (!response.ok) {

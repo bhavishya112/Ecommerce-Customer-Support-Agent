@@ -9,21 +9,23 @@ import logging
 import sys
 import json
 import asyncio
-from fastapi import FastAPI
-from fastapi import Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.middleware.sessions import SessionMiddleware
 from typing import Any, Callable, Literal, TypedDict
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
 from langchain.tools import BaseTool
 from langfuse import observe, propagate_attributes, get_client
 import pprint
+import bcrypt
+import pymysql
 from src.tools import web_search, query_ui, get_order, get_product, search_products
 import time
 import uuid
-
+from src.db_connection import create_connection
 from dotenv import load_dotenv
 
 # Load credentials before creating Langfuse or provider clients.
@@ -100,206 +102,42 @@ class QueueEmitter:
 
 
 class ChatRequest(BaseModel):
-    """this class defines the structure of request that the php backend (backend.php) 
-    should adhere to
-    Attributes:
-        user_id (int): php server generated user_id
-        conv_id (int): conversation id scoped to a user_id
-        query (str): the user query string """
-    user_id: int
-    conv_id: int
+    """Trusted identifiers are added from the authenticated session by /chat."""
+    customer_id: int
+    conv_id: str
     query: str
+
+
+class ChatInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=10000)
+
+
+class SignupInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=12, max_length=72)
+
+
+class LoginInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=72)
+
+
+class DeleteAccountInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    password: str = Field(min_length=1, max_length=72)
 
 
 # 3. Log a standard informational message
 logger.info("The application started successfully.")
 
-# ============================================================================================
-#                                      TOOL REGISTRY | TOOL DEFINITIONS | TOOLS
-# ==========================================================================================
-
-# These are different TOOLS to be fed into the LLM
-# "required" field should have all the parameters, currently the API sends error 401 if not so
-# "strict" = True must be there
-
-TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "web_search",
-            "description": "Searches the internet for information using Google-like queries. Use only when user wants upto-date info and not searching any products, not otherwise. Always Preserve URL references with text",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "The search query string, e.g. 'latest AI news' or 'best laptops 2026'.",
-                    },
-                    "num_results": {
-                        "type": "integer",
-                        "description": "Number of search results to return (default 3).",
-                    },
-                    "retry": {
-                        "type": "boolean",
-                        "description": "If it is a retry attempt"
-                    }
-                },
-                "required": ["query", "num_results", "retry"],
-                "additionalProperties": False
-            },
-            "strict": True,
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "query_ui",
-            "description": """Gets UI context. Use it ONLY when user ask about navigation on our website. Helps with our website navigation. First Ask which device user is on.  Do not add anything by yourself.
-            your answer must necessarily be like : 'Go to middle of the page a wide grid of blue boxes would appear' or 'go to profile > settings > notification'
-            Remember DO NOT reveal dynamic text like student name or applications ids """,
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "question": {
-                        "type": "string",
-                        "description": "The UI question e.g. 'leave applications' or 'my content'.",
-                    },
-                    "view": {
-                        "type": "string",
-                        "enum": ["mobile", "desktop"],
-                        "description": "Which device is user using (default desktop)",
-                    },
-                    "collection": {
-                        "type": "string",
-                        "enum": ["amazon_customer"],
-                        "description": "vectordb collection to use for retrieval",
-                    },
-                    "retry": {
-                        "type": "boolean",
-                        "description": "If it is a retry attempt"
-                    }
-                },
-                "required": ["question", "view", "collection", "retry"],
-                "additionalProperties": False
-            },
-            "strict": True
-        }
-    },
-    {
-        "type": "function",
-        "function":
-        {
-            "name": "get_order",
-            "description": "Gets Order details of a particular order_id",
-            "parameters":
-            {
-                "type": "object",
-                "properties":
-                {
-                    "order_id": {
-                        "type": "string",
-                        "description": "Order ID"
-                    },
-                    "retry": {
-                        "type": "boolean",
-                        "description": "If it is a retry attempt"
-                    }
-                },
-                "required": ["order_id", "retry"],
-                "additionalProperties": False
-            },
-            "strict": True
-        }
-    },
-    {
-        "type": "function",
-        "function":
-        {
-            "name": "get_product",
-                "description": "Get details of a product",
-                "parameters":
-                {
-                    "type": "object",
-                    "properties":
-                    {
-                        "product_id":
-                        {
-                            "type": "string",
-                            "description": "Product ID"
-                        },
-                        "retry": {
-                            "type": "boolean",
-                            "description": "If it is a retry attempt"
-                        }
-                    },
-                    "required": ["product_id", "retry"],
-                    "additionalProperties": False
-                },
-            "strict": True
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "search_products",
-            "description": "Search products in our product inventory using query variables using USD currency. sort is ASC by default. the results are paginated and use cur (cursor) to remember position. (by defualt empty string)",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "object",
-                        "properties": {
-                            "name": {
-                                "type": "string"
-                            },
-                            "category": {
-                                "type": "string"
-                            },
-                            "price": {
-                                "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "operator": {
-                                            "type": "string",
-                                            "enum": ["lt", "gt", "et"]
-                                        },
-                                        "value": {
-                                            "type": "number"
-                                        }
-                                    },
-                                    "required": ["operator", "value"],
-                                    "additionalProperties": False
-                                }
-                            },
-                            "supplier": {
-                                "type": "string"
-                            },
-                            "sort": {
-                                "type": "string",
-                                "enum": ["ASC", "DESC"],
-                            },
-                            "retry": {
-                                "type": "boolean",
-                                "description": "If it is a retry attempt"
-                            }
-                        },
-                        "required": ["name", "category", "price", "supplier", "sort", "retry"],
-                        "additionalProperties": False
-
-                    },
-                    "cur": {
-                        "type": "string"
-                    }
-                },
-                "required": ["query", "cur"],
-                "additionalProperties": False
-            },
-            "strict": True
-        }
-    }
-
-]
 
 # ================================================================================================
 #                                   TOOL REGISTRY
@@ -353,30 +191,30 @@ async def run_tool(tool_name: str, **args: Any) -> dict[str, Any]:
 
 
 # ---------------------------------CONVERSATIONS---------------------------------------------------
-"""this Section Stores all the current Conversations (mapping user_id -> conversation_id -> messages), 
+"""this Section Stores all the current Conversations (mapping customer_id -> conv_id -> messages),
 Databases like Redis should be used in place of this."""
 
-CONVERSATIONS: dict[int, dict[int, list]] = dict()
+CONVERSATIONS: dict[int, dict[str, list]] = dict()
 
 
-def add_or_update_conv(message: list[dict[str, str]], user_id: int, conv_id: int):
+def add_or_update_conv(message: list[dict[str, str]], customer_id: int, conv_id: str):
     """Adds Messages in the Server Level Pool of messages.
 
     Args:
         message (list): LLM style messages of the form [{"role":"user","content":"hi"}...]
-        user_id (int): php backend set integer user id
-        conv_id (int): conversation_id, to store conversations in database, mapped to a particular user_id
+        customer_id (int): authenticated customer account id
+        conv_id (str): server-generated conversation id for this customer
 
     """
-    if not CONVERSATIONS.get(user_id) or not CONVERSATIONS.get(user_id).get(conv_id):
-        CONVERSATIONS[user_id] = {conv_id: [message[0]]}
+    if not CONVERSATIONS.get(customer_id) or not CONVERSATIONS.get(customer_id).get(conv_id):
+        CONVERSATIONS[customer_id] = {conv_id: [message[0]]}
     else:
-        CONVERSATIONS[user_id][conv_id].extend(message)
-        conversation = CONVERSATIONS[user_id][conv_id]
+        CONVERSATIONS[customer_id][conv_id].extend(message)
+        conversation = CONVERSATIONS[customer_id][conv_id]
         start = max(0, len(conversation) - 5)
         while start and conversation[start].get("role") == "tool":
             start -= 1
-        CONVERSATIONS[user_id][conv_id] = conversation[start:]
+        CONVERSATIONS[customer_id][conv_id] = conversation[start:]
     logger.info("⚠️ [CONVERSATIONS] : %s", json.dumps(
         CONVERSATIONS, indent=4, default=str))
 
@@ -392,7 +230,20 @@ print(environ.get("LANGFUSE_PUBLIC_KEY"))
 langfuse = get_client()
 
 app = FastAPI()
-# Allow all origins (for testing)
+AUTH_SESSION_SECRET = environ.get("AUTH_SESSION_SECRET")
+if not AUTH_SESSION_SECRET:
+    raise RuntimeError(
+        "AUTH_SESSION_SECRET must be configured before starting the application")
+
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=AUTH_SESSION_SECRET,
+    session_cookie="customer_session",
+    same_site="lax",
+    https_only=environ.get("AUTH_COOKIE_SECURE", "false").lower()
+    in {"1", "true", "yes", "on"},
+)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],  # or specify ["http://localhost:3000"] etc.
@@ -409,10 +260,192 @@ async def unhandled_exception_handler(request: Request, error: Exception):
     return JSONResponse(status_code=500, content={"error": _error_details(error)})
 
 
+def _normalize_email(email: str) -> str:
+    normalized = email.strip().lower()
+    local_part, separator, domain = normalized.partition("@")
+    if not separator or not local_part or "." not in domain or any(
+        character.isspace() for character in normalized
+    ):
+        raise HTTPException(
+            status_code=422, detail="Enter a valid email address")
+    return normalized
+
+
+def _set_customer_session(request: Request, customer_id: int) -> None:
+    request.session.clear()
+    request.session["customer_id"] = customer_id
+    request.session["conv_id"] = str(uuid.uuid4())
+
+
+@app.post("/auth/signup", status_code=201)
+def signup(payload: SignupInput, request: Request):
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Name is required")
+    email = _normalize_email(payload.email)
+    password_bytes = payload.password.encode("utf-8")
+    if len(password_bytes) > 72:
+        raise HTTPException(
+            status_code=422, detail="Password must be at most 72 bytes")
+    connection = create_connection()
+    if not connection:
+        raise HTTPException(
+            status_code=503, detail="Customer database unavailable")
+    try:
+        with connection.cursor() as cursor:
+            password_hash = bcrypt.hashpw(
+                password_bytes, bcrypt.gensalt(rounds=12)).decode("ascii")
+            cursor.execute(
+                "INSERT INTO customers (name, email, password_hash) "
+                "VALUES (%s, %s, %s)",
+                (name, email, password_hash),
+            )
+            customer_id = int(cursor.lastrowid)
+        connection.commit()
+    except pymysql.err.IntegrityError as error:
+        connection.rollback()
+        if error.args and error.args[0] == 1062:
+            raise HTTPException(
+                status_code=409, detail="An account with this email already exists") from error
+        raise
+    finally:
+        connection.close()
+
+    _set_customer_session(request, customer_id)
+    return {"customer_id": customer_id, "name": name, "email": email}
+
+
+@app.post("/auth/login")
+def login(payload: LoginInput, request: Request):
+    email = _normalize_email(payload.email)
+    password_bytes = payload.password.encode("utf-8")
+    if len(password_bytes) > 72:
+        raise HTTPException(
+            status_code=401, detail="Invalid email or password")
+    connection = create_connection()
+    if not connection:
+        raise HTTPException(
+            status_code=503, detail="Customer database unavailable")
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT customer_id, name, email, password_hash "
+                "FROM customers WHERE email = %s LIMIT 1",
+                (email,),
+            )
+            customer = cursor.fetchone()
+    finally:
+        connection.close()
+
+    if not customer or not bcrypt.checkpw(
+        password_bytes,
+        customer["password_hash"].encode("ascii"),
+    ):
+        raise HTTPException(
+            status_code=401, detail="Invalid email or password")
+
+    customer_id = int(customer["customer_id"])
+    _set_customer_session(request, customer_id)
+    return {
+        "customer_id": customer_id,
+        "name": customer["name"],
+        "email": customer["email"],
+    }
+
+
+@app.get("/auth/me")
+def current_customer(request: Request):
+    customer_id = request.session.get("customer_id")
+    if not isinstance(customer_id, int):
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    connection = create_connection()
+    if not connection:
+        raise HTTPException(
+            status_code=503, detail="Customer database unavailable")
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT customer_id, name, email "
+                "FROM customers WHERE customer_id = %s LIMIT 1",
+                (customer_id,),
+            )
+            customer = cursor.fetchone()
+    finally:
+        connection.close()
+
+    if not customer:
+        request.session.clear()
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return {
+        "customer_id": int(customer["customer_id"]),
+        "name": customer["name"],
+        "email": customer["email"],
+    }
+
+
+@app.post("/auth/logout", status_code=204)
+def logout(request: Request):
+    request.session.clear()
+
+
+@app.delete("/auth/account", status_code=204)
+def delete_account(payload: DeleteAccountInput, request: Request):
+    customer_id = request.session.get("customer_id")
+    if not isinstance(customer_id, int):
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    password_bytes = payload.password.encode("utf-8")
+    if len(password_bytes) > 72:
+        raise HTTPException(status_code=401, detail="Invalid password")
+
+    connection = create_connection()
+    if not connection:
+        raise HTTPException(
+            status_code=503, detail="Customer database unavailable")
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT password_hash FROM customers WHERE customer_id = %s LIMIT 1",
+                (customer_id,),
+            )
+            customer = cursor.fetchone()
+            if not customer or not bcrypt.checkpw(
+                password_bytes,
+                customer["password_hash"].encode("ascii"),
+            ):
+                raise HTTPException(status_code=401, detail="Invalid password")
+            try:
+                cursor.execute(
+                    "DELETE FROM customers WHERE customer_id = %s",
+                    (customer_id,),
+                )
+                connection.commit()
+            except pymysql.err.IntegrityError as error:
+                connection.rollback()
+                raise HTTPException(
+                    status_code=409,
+                    detail="Account cannot be deleted because related store records exist",
+                ) from error
+    finally:
+        connection.close()
+
+    request.session.clear()
+
+
 @app.post("/chat")
-async def chat(req: ChatRequest):
+async def chat(payload: ChatInput, request: Request):
     """Main Gate for the python server, From here all User-Agent Communication happens"""
-    # add_or_update_conv(req.query, req.user_id, req.conv_id)
+    customer_id = request.session.get("customer_id")
+    conv_id = request.session.get("conv_id")
+    if not isinstance(customer_id, int) or not isinstance(conv_id, str):
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    req = ChatRequest(
+        query=payload.query,
+        customer_id=customer_id,
+        conv_id=conv_id,
+    )
     emitter = QueueEmitter()
 
     async def stream():
@@ -460,8 +493,8 @@ def _normalize_request(req: ChatRequest | str | dict[str, Any]) -> ChatRequest:
     if not isinstance(question, str) or not question.strip():
         raise ValueError("A non-empty question or query is required")
     return ChatRequest(
-        user_id=int(payload.get("user_id", 0)),
-        conv_id=int(payload.get("conv_id", uuid.uuid4().int % 2_000_000_000)),
+        customer_id=int(payload.get("customer_id", 0)),
+        conv_id=str(payload.get("conv_id", uuid.uuid4())),
         query=question,
     )
 
@@ -667,10 +700,9 @@ async def Agent(model: str, req: ChatRequest | str | dict[str, Any], emit: Calla
         print("SECRET:", bool(os.environ["LANGFUSE_SECRET_KEY"]))
         print("BASE URL:", os.environ["LANGFUSE_BASE_URL"])
         with propagate_attributes(
-            user_id=str(request.user_id),
             session_id=str(request.conv_id),
             tags=["customer-support-agent", "react-agent"],
-            metadata={"user_id": str(request.user_id),
+            metadata={"customer_id": str(request.customer_id),
                       "conv_id": str(request.conv_id)},
             trace_name="ecommerce-support-agent",
         ):
@@ -691,7 +723,7 @@ async def Agent(model: str, req: ChatRequest | str | dict[str, Any], emit: Calla
         """
 
             add_or_update_conv(
-                [{"role": "user", "content": request.query}], request.user_id, request.conv_id)
+                [{"role": "user", "content": request.query}], request.customer_id, request.conv_id)
             model_with_tools = _build_langchain_model(model)
 
             # ------------------------------------------------------------------
@@ -703,7 +735,7 @@ async def Agent(model: str, req: ChatRequest | str | dict[str, Any], emit: Calla
                 iteration = state["iteration"] + 1
                 result["agent"]["iterations"] = iteration
                 model_messages = [{"role": "system", "content": system_prompt}
-                                  ] + CONVERSATIONS.get(request.user_id, {}).get(request.conv_id)
+                                  ] + CONVERSATIONS.get(request.customer_id, {}).get(request.conv_id)
 
                 generation_record = await _stream_langchain_generation(
                     model_with_tools, model_messages, model, iteration, emit)
@@ -719,7 +751,7 @@ async def Agent(model: str, req: ChatRequest | str | dict[str, Any], emit: Calla
 
                 final_answer = generation_record["content"]
                 add_or_update_conv(
-                    [{"role": "assistant", "content": final_answer}], request.user_id, request.conv_id)
+                    [{"role": "assistant", "content": final_answer}], request.customer_id, request.conv_id)
                 return {
                     "iteration": iteration,
                     "model_messages": model_messages,
@@ -759,7 +791,7 @@ async def Agent(model: str, req: ChatRequest | str | dict[str, Any], emit: Calla
                     for tool_call in tool_calls
                 ]
                 add_or_update_conv([{"role": "assistant", "content": generation_record["content"],
-                                   "tool_calls": serialized_tool_calls}], request.user_id, request.conv_id)
+                                   "tool_calls": serialized_tool_calls}], request.customer_id, request.conv_id)
                 tool_call_records = await asyncio.gather(
                     *(run_graph_tool(tool_call) for tool_call in tool_calls))
 
@@ -776,7 +808,7 @@ async def Agent(model: str, req: ChatRequest | str | dict[str, Any], emit: Calla
                                       if key != "traceback"},
                         }
                     add_or_update_conv([{"role": "tool", "tool_call_id": tool_call["id"], "name": tool_call["name"], "content": json.dumps(
-                        tool_result_for_model, default=str)}], request.user_id, request.conv_id)
+                        tool_result_for_model, default=str)}], request.customer_id, request.conv_id)
 
                 return {"calls": state["calls"] + tool_call_records}
 
@@ -812,7 +844,7 @@ async def Agent(model: str, req: ChatRequest | str | dict[str, Any], emit: Calla
     except Exception as error:
         logger2.exception(error)
         logger.exception(
-            f"📜📜 CONVERSATIONS : {json.dumps(CONVERSATIONS.get(request.user_id,{}).get(request.conv_id),indent=4)} ")
+            f"📜📜 CONVERSATIONS : {json.dumps(CONVERSATIONS.get(request.customer_id,{}).get(request.conv_id),indent=4)} ")
         logger.exception("agent execution failed")
         error_details = _error_details(error)
         errors.append(error_details)

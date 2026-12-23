@@ -1,22 +1,67 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { useChat } from './hooks/useChat';
+import { deleteCustomerAccount, getCurrentCustomer, logoutCustomer } from './lib/auth';
 import { PROMPT_AUTOSUBMIT } from './config';
 import Background from './components/Background';
+import AuthScreen from './components/AuthScreen';
 import AppHeader from './components/AppHeader';
+import AccountSidebar from './components/AccountSidebar';
 import Welcome from './components/Welcome';
 import PromptCards from './components/PromptCards';
 import Composer from './components/Composer';
 import Thread from './components/Thread';
 
 export default function App() {
-  const { turns, running, send, stop } = useChat();
+  const { turns, running, send, stop, clear } = useChat();
+  const [customer, setCustomer] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState('');
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [input, setInput] = useState('');
   const inputRef = useRef(null);
   const scrollerRef = useRef(null);
   const stickToBottom = useRef(true);
 
   const empty = turns.length === 0;
+
+  useEffect(() => {
+    let active = true;
+    getCurrentCustomer()
+      .then((currentCustomer) => {
+        if (active) setCustomer(currentCustomer);
+      })
+      .catch((error) => {
+        if (active) setAuthError(error.message);
+      })
+      .finally(() => {
+        if (active) setAuthLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleLogout = async () => {
+    try {
+      await logoutCustomer();
+      stop();
+      clear();
+      setCustomer(null);
+      setAuthError('');
+    } catch (error) {
+      setAuthError(error.message);
+    }
+  };
+
+  const handleDeleteAccount = async (password) => {
+    await deleteCustomerAccount(password);
+    stop();
+    clear();
+    setCustomer(null);
+    setAccountMenuOpen(false);
+    setAuthError('');
+  };
 
   const submit = useCallback(
     (text) => {
@@ -49,15 +94,48 @@ export default function App() {
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
   }, [turns]);
 
+  if (authLoading || !customer) {
+    return (
+      <div className="auth-shell">
+        <Background />
+        {authLoading ? (
+          <p className="auth-loading" role="status">Loading your account…</p>
+        ) : (
+          <AuthScreen
+            notice={authError}
+            onAuthenticated={(authenticatedCustomer) => {
+              setCustomer(authenticatedCustomer);
+              setAuthError('');
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
   return (
     <MotionConfig reducedMotion="user">
       <div className={`app${empty ? ' is-empty' : ''}`}>
         <Background />
+        <AccountSidebar
+          open={accountMenuOpen}
+          onClose={() => setAccountMenuOpen(false)}
+          onLogout={handleLogout}
+          onDelete={handleDeleteAccount}
+        />
 
-        <AnimatePresence>{!empty && <AppHeader key="header" running={running} />}</AnimatePresence>
+        <AnimatePresence>
+          <AppHeader
+            key="header"
+            running={running}
+            menuOpen={accountMenuOpen}
+            onToggleAccountMenu={() => setAccountMenuOpen((prev) => !prev)}
+          />
+        </AnimatePresence>
+        {authError && <p className="auth-inline-error" role="alert">{authError}</p>}
 
         <div className="scroller" ref={scrollerRef} onScroll={onScroll}>
-          <div className="column">{empty ? <Welcome /> : <Thread turns={turns} />}</div>
+          <div className="column">{empty ? <Welcome name={customer.name} /> : <Thread turns={turns} />}</div>
         </div>
 
         <motion.div

@@ -78,11 +78,27 @@ To use the project, you'll have to do some preprocessing (if you want to use the
 
    
 ## Step 2.
-1. Start the agent server with `uvicorn python.agent:app --host 127.0.0.1 --port 8001`.
+1. Create a session signing key and set it as `AUTH_SESSION_SECRET` in `.env`:
+   `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+   Set `AUTH_COOKIE_SECURE=true` in HTTPS deployments; leave it false for local HTTP development.
+2. Create the customer account table in the `online_store` database:
+   ```sql
+   CREATE TABLE customers (
+       customer_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+       name VARCHAR(120) NOT NULL,
+       email VARCHAR(254) NOT NULL,
+       password_hash CHAR(60) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+       PRIMARY KEY (customer_id),
+       UNIQUE KEY uq_customers_email (email)
+   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+   ```
+   `customer_id` is the authenticated customer identity. The current conversation ID is temporary and lives in the signed session. For future chat history, store multiple conversations in a separate table keyed by `conv_id` and owned by `customer_id`.
+3. Start the agent server with `uvicorn src.agent:app --host 127.0.0.1 --port 8001`.
    Set `SHOW_ERROR_TRACEBACKS=true` in the server environment to display backend tracebacks in the chat error box; leave it unset in production unless traceback disclosure is intended.
-2. In a separate terminal, serve the frontend with `python -m http.server 8000`.
-3. Open `http://127.0.0.1:8000` in your browser. The frontend sends requests directly to the agent at `http://127.0.0.1:8001/chat`.
-4. **remember** : this chatbot doesn't have Long-Term chat history context (i wanted to keep it simple), you can use your own RAG pipeline for that.
+4. In a separate terminal, run the frontend with `cd frontend` and `npm run dev`.
+5. Open the Vite URL in your browser and sign up or log in. The frontend proxies API calls to the agent.
+6. **remember** : this chatbot doesn't have Long-Term chat history context (i wanted to keep it simple), you can use your own RAG pipeline for that.
    <br> <br>
 ## Adding Tools
 ### Phase 1 - Make The Function Implementation
