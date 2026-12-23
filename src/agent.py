@@ -178,7 +178,8 @@ async def run_tool(
     else:
         context_token = None
         if tool_name == "get_order" and authenticated_customer_id is not None:
-            context_token = AUTHENTICATED_CUSTOMER_ID.set(authenticated_customer_id)
+            context_token = AUTHENTICATED_CUSTOMER_ID.set(
+                authenticated_customer_id)
         try:
             result = await tool.ainvoke(args)
         except Exception as error:
@@ -261,13 +262,6 @@ app.add_middleware(
     in {"1", "true", "yes", "on"},
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # or specify ["http://localhost:3000"] etc.
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 
 @app.exception_handler(Exception)
@@ -489,7 +483,8 @@ async def chat(payload: ChatInput, request: Request):
 
 
 PUBLIC_DIR = Path(__file__).resolve().parent.parent / "public"
-app.mount("/", StaticFiles(directory=PUBLIC_DIR, html=True), name="public")
+app.mount("/", StaticFiles(directory=PUBLIC_DIR, html=True),
+          name="public")  # Frontend is handled from here
 
 # ======================================================================================================================
 #                                               AGENT
@@ -718,12 +713,7 @@ async def Agent(model: str, req: ChatRequest | str | dict[str, Any], emit: Calla
     }
 
     try:
-        # if not langfuse.auth_check():
-        #     print("🧹Langfuse Not Connected!")
-        #     raise Exception("Langfuse not connected")
-        print("PUBLIC:", os.environ["LANGFUSE_PUBLIC_KEY"])
-        print("SECRET:", bool(os.environ["LANGFUSE_SECRET_KEY"]))
-        print("BASE URL:", os.environ["LANGFUSE_BASE_URL"])
+
         with propagate_attributes(
             session_id=str(request.conv_id),
             tags=["customer-support-agent", "react-agent"],
